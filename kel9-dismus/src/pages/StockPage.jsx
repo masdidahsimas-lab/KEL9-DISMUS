@@ -1,4 +1,4 @@
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { Boxes, Plus, Edit3, Trash2, LoaderCircle } from "lucide-react";
 import Swal from "sweetalert2";
 
@@ -27,6 +27,7 @@ export default function StockPage({
   const [edit, setEdit] = useState(null);
   const [saving, setSaving] = useState(false);
   const [deleting, setDeleting] = useState(null);
+  const hasShownStockPopupRef = useRef(false);
 
   const [form, setForm] = useState({
     nama_bahan: "",
@@ -35,26 +36,6 @@ export default function StockPage({
   });
 
   const [fieldErrors, setFieldErrors] = useState({});
-
-  // Auto Refresh & Realtime listener data stok
-  useEffect(() => {
-    onRefresh?.();
-
-    const channel = supabase
-      .channel("stock-realtime")
-      .on(
-        "postgres_changes",
-        { event: "*", schema: "public" },
-        () => {
-          onRefresh?.();
-        }
-      )
-      .subscribe();
-
-    return () => {
-      supabase.removeChannel(channel);
-    };
-  }, []);
 
   function open(item = null) {
     setEdit(item);
@@ -77,6 +58,56 @@ export default function StockPage({
     onError?.("");
     setModal(true);
   }
+
+  useEffect(() => {
+    onRefresh?.();
+
+    const channel = supabase
+      .channel("stock-realtime")
+      .on(
+        "postgres_changes",
+        { event: "*", schema: "public" },
+        () => {
+          onRefresh?.();
+        }
+      )
+      .subscribe();
+
+    return () => {
+      supabase.removeChannel(channel);
+    };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
+
+  // Munculkan pop-up Update Stok jika ada bahan baku yang stoknya habis (0)
+  useEffect(() => {
+    if (hasShownStockPopupRef.current || !Array.isArray(stock)) return;
+
+    const emptyItems = stock.filter((s) => Number(s.jumlah_stok || 0) <= 0);
+    if (emptyItems.length > 0) {
+      hasShownStockPopupRef.current = true;
+      const listNames = emptyItems
+        .slice(0, 5)
+        .map((s) => `• <strong>${s.nama_bahan}</strong>`)
+        .join("<br/>");
+
+      Swal.fire({
+        icon: "warning",
+        title: "Stok Bahan Baku Habis",
+        html: `Terdapat <strong>${emptyItems.length} bahan baku</strong> dengan stok 0:<br/><div style="text-align:left;margin-top:8px;padding:8px 12px;background:#fff1f2;border-radius:10px;font-size:13px;">${listNames}</div>`,
+        showCancelButton: true,
+        confirmButtonColor: "#d97706",
+        cancelButtonColor: "#6b7280",
+        confirmButtonText: "Update Stok Sekarang",
+        cancelButtonText: "Tutup",
+      }).then((res) => {
+        if (res.isConfirmed) {
+          open(emptyItems[0]);
+        }
+      });
+    }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [stock]);
 
   async function submit(e) {
     e.preventDefault();

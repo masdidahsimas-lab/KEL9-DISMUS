@@ -1,4 +1,4 @@
-import React, { useState, useEffect, useMemo } from "react";
+import React, { useState, useEffect, useMemo, useRef } from "react";
 import {
   Users,
   UserPlus,
@@ -40,11 +40,11 @@ const writeLocalMeta = (userId, info) => {
 
 export default function KelolaKaryawan() {
   const [employees, setEmployees] = useState([]);
-  const [userTable, setUserTable] = useState("profiles");
   const [tableColumns, setTableColumns] = useState([]);
   const [localMeta, setLocalMeta] = useState(() => readLocalMeta());
   const [loading, setLoading] = useState(true);
   const [query, setQuery] = useState("");
+  const rpcAvailableRef = useRef(true);
 
   // State Modal Tambah Karyawan
   const [isAddModalOpen, setIsAddModalOpen] = useState(false);
@@ -70,19 +70,16 @@ export default function KelolaKaryawan() {
   const detectUserTable = async () => {
     const { data, error } = await supabase.from("profiles").select("*").limit(1);
     if (!error) {
-      setUserTable("profiles");
-      if (data?.[0]) setTableColumns(Object.keys(data[0]));
-      return { table: "profiles", cols: data?.[0] ? Object.keys(data[0]) : [] };
+      const cols = data?.[0] ? Object.keys(data[0]) : [];
+      if (cols.length > 0) setTableColumns(cols);
+      return { table: "profiles", cols };
     }
 
     const fallback = await supabase.from("users").select("*").limit(1);
     if (!fallback.error) {
-      setUserTable("users");
-      if (fallback.data?.[0]) setTableColumns(Object.keys(fallback.data[0]));
-      return {
-        table: "users",
-        cols: fallback.data?.[0] ? Object.keys(fallback.data[0]) : [],
-      };
+      const cols = fallback.data?.[0] ? Object.keys(fallback.data[0]) : [];
+      if (cols.length > 0) setTableColumns(cols);
+      return { table: "users", cols };
     }
 
     return { table: "profiles", cols: [] };
@@ -135,18 +132,25 @@ export default function KelolaKaryawan() {
   // 1. Ambil daftar akun dengan role = 'karyawan' dari Supabase
   const fetchEmployees = async () => {
     try {
-      // Prioritas 1: Ambil dari RPC get_karyawan_accounts (gabungan auth.users + profiles/users)
-      const { data: rpcData, error: rpcError } = await supabase.rpc(
-        "get_karyawan_accounts"
-      );
+      if (rpcAvailableRef.current) {
+        const { data: rpcData, error: rpcError } = await supabase.rpc(
+          "get_karyawan_accounts"
+        );
 
-      if (!rpcError && Array.isArray(rpcData)) {
-        setEmployees(rpcData);
-        await detectUserTable();
-        return;
+        if (!rpcError && Array.isArray(rpcData)) {
+          setEmployees(rpcData);
+          return;
+        }
+
+        if (
+          rpcError?.code === "PGRST202" ||
+          rpcError?.message?.includes("get_karyawan_accounts")
+        ) {
+          rpcAvailableRef.current = false;
+        }
       }
 
-      // Prioritas 2: Fallback query langsung ke tabel profiles / users
+      // Fallback query langsung ke tabel profiles / users
       const { table } = await detectUserTable();
       const { data, error } = await supabase
         .from(table)
@@ -210,7 +214,6 @@ export default function KelolaKaryawan() {
     const { table, cols } = await detectUserTable();
     let targetId = userId;
 
-    // Jika ID tidak dikembalikan oleh authService, cari baris terbaru yang belum memiliki email
     if (!targetId) {
       const { data: latestRows } = await supabase
         .from(table)
@@ -626,7 +629,7 @@ export default function KelolaKaryawan() {
         </div>
       )}
 
-      {/* MODAL TAMBAH KARYAWAN (MANDATORY FORM) */}
+      {/* MODAL TAMBAH KARYAWAN */}
       {isAddModalOpen && (
         <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/50 p-4 backdrop-blur-xs">
           <div className="w-full max-w-md rounded-3xl bg-white p-6 shadow-xl sm:p-7">
@@ -780,7 +783,7 @@ export default function KelolaKaryawan() {
         </div>
       )}
 
-      {/* MODAL EDIT DATA KARYAWAN (MANDATORY FORM) */}
+      {/* MODAL EDIT DATA KARYAWAN */}
       {editingEmployee && (
         <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/50 p-4 backdrop-blur-xs">
           <div className="w-full max-w-md rounded-3xl bg-white p-6 shadow-xl sm:p-7">
@@ -833,11 +836,11 @@ export default function KelolaKaryawan() {
 
               <div>
                 <label className="mb-1 block text-xs font-bold text-stone-700">
-                  Nomor Telepon / WhatsApp <span className="text-rose-500">*</span>
+                  Nomor Telepon / WhatsApp{" "}
+                  <span className="font-normal text-stone-400">(Opsional)</span>
                 </label>
                 <input
                   type="tel"
-                  required
                   placeholder="Contoh: 081234567890"
                   value={editForm.phone}
                   onChange={(e) =>

@@ -32,7 +32,13 @@ export async function updateOrderStatus(orderId, newStatus) {
 
 export async function createOrder(orderData) {
   try {
-    const { pelanggan_id, items = [], metode_pembayaran = "Cash", catatan = "" } = orderData || {};
+    const {
+      pelanggan_id,
+      items = [],
+      metode_pembayaran = "Cash",
+      catatan = "",
+      total_bayar,
+    } = orderData || {};
 
     if (!pelanggan_id) {
       throw new Error("Pengguna belum login.");
@@ -75,11 +81,10 @@ export async function createOrder(orderData) {
       0
     );
 
+    const nominalTotalBayar = Number(total_bayar ?? total_harga ?? 0);
     const kode_pesanan = `DS-${Date.now()}`;
-    const isQris = metode_pembayaran === "QRIS";
-    const initialStatus = isQris ? "Dikonfirmasi" : "Menunggu";
 
-    // 1. Simpan pesanan utama
+    // 1. Simpan pesanan utama (status awal Menunggu untuk Cash maupun Midtrans QRIS)
     const { data: order, error: orderError } = await supabase
       .from("pesanan")
       .insert([
@@ -87,7 +92,7 @@ export async function createOrder(orderData) {
           pelanggan_id,
           kode_pesanan,
           total_harga,
-          status: initialStatus,
+          status: "Menunggu",
           catatan,
         },
       ])
@@ -112,14 +117,16 @@ export async function createOrder(orderData) {
 
     if (detailError) throw detailError;
 
-    // 3. Simpan pembayaran (DIPERBAIKI: Menghapus 'total_pembayaran' yang tidak ada di skema tabel)
+    // 3. Simpan data pembayaran awal (Menunggu & total_bayar wajib terisi)
     const { error: paymentError } = await supabase
       .from("pembayaran")
       .insert([
         {
           pesanan_id: orderId,
           metode_pembayaran,
-          status_pembayaran: isQris ? "Lunas" : "Belum Lunas",
+          status_pembayaran: "Menunggu",
+          total_bayar: nominalTotalBayar,
+          dibayar_pada: null,
         },
       ]);
 
@@ -158,7 +165,10 @@ export async function createOrder(orderData) {
             .single();
 
           if (stokCurrent) {
-            const sisaStok = Math.max(0, Number(stokCurrent.jumlah_stok || 0) - totalPotong);
+            const sisaStok = Math.max(
+              0,
+              Number(stokCurrent.jumlah_stok || 0) - totalPotong
+            );
 
             await supabase
               .from("stok_bahan_baku")

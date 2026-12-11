@@ -1,5 +1,14 @@
 import { useState, useMemo } from "react";
-import { Search, Plus, Check, ShoppingBag, UtensilsCrossed, AlertCircle, ArrowRight, Boxes } from "lucide-react";
+import {
+  Search,
+  Plus,
+  Check,
+  ShoppingBag,
+  UtensilsCrossed,
+  AlertCircle,
+  ArrowRight,
+  Boxes,
+} from "lucide-react";
 import { useCart } from "../../context/CartContext";
 
 export default function CustomerCatalog({ menus = [], onCheckout }) {
@@ -9,15 +18,20 @@ export default function CustomerCatalog({ menus = [], onCheckout }) {
 
   const { addToCart, totalItems, totalPrice, setCartOpen } = useCart();
 
+  // Hanya tampilkan menu yang sudah ditentukan stok/resepnya
+  const configuredMenus = useMemo(() => {
+    return menus.filter((item) => Boolean(item.has_recipe));
+  }, [menus]);
+
   const categories = useMemo(() => {
-    const list = menus
+    const list = configuredMenus
       .map((item) => item.kategori)
       .filter((kategori) => Boolean(kategori));
     return ["Semua", ...Array.from(new Set(list))];
-  }, [menus]);
+  }, [configuredMenus]);
 
   const filteredMenus = useMemo(() => {
-    return menus.filter((item) => {
+    return configuredMenus.filter((item) => {
       const matchCategory =
         selectedCategory === "Semua" || item.kategori === selectedCategory;
       const matchSearch = item.nama_menu
@@ -25,7 +39,7 @@ export default function CustomerCatalog({ menus = [], onCheckout }) {
         .includes(search.toLowerCase());
       return matchCategory && matchSearch;
     });
-  }, [menus, selectedCategory, search]);
+  }, [configuredMenus, selectedCategory, search]);
 
   const handleAddToCart = (item) => {
     addToCart({
@@ -94,17 +108,16 @@ export default function CustomerCatalog({ menus = [], onCheckout }) {
         <div className="flex min-h-[250px] flex-col items-center justify-center rounded-3xl border border-dashed border-stone-200 bg-white p-8 text-center">
           <UtensilsCrossed className="mb-3 text-stone-300" size={48} />
           <p className="text-sm font-semibold text-stone-600">
-            {menus.length === 0
-              ? "Belum ada menu di database."
+            {configuredMenus.length === 0
+              ? "Belum ada menu yang siap dipesan saat ini."
               : "Menu tidak ditemukan."}
           </p>
         </div>
       ) : (
         <div className="grid grid-cols-1 gap-5 sm:grid-cols-2 lg:grid-cols-3 xl:grid-cols-4">
           {filteredMenus.map((item) => {
-            const hasRecipe = item.has_recipe;
             const estimasiPorsi = Number(item.estimasi_porsi || 0);
-            const isAvailable = item.tersedia !== false && (!hasRecipe || estimasiPorsi > 0);
+            const isAvailable = item.tersedia !== false && estimasiPorsi > 0;
 
             return (
               <div
@@ -131,7 +144,7 @@ export default function CustomerCatalog({ menus = [], onCheckout }) {
                     >
                       {isAvailable ? (
                         <>
-                          <Boxes size={12} /> Tersedia {estimasiPorsi > 0 ? `${estimasiPorsi} Porsi` : ""}
+                          <Boxes size={12} /> Tersedia {estimasiPorsi} Porsi
                         </>
                       ) : (
                         <>
@@ -196,7 +209,9 @@ export default function CustomerCatalog({ menus = [], onCheckout }) {
               </span>
             </div>
             <div>
-              <p className="text-[10px] text-stone-400 font-medium">Total ({totalItems} Item)</p>
+              <p className="text-[10px] text-stone-400 font-medium">
+                Total ({totalItems} Item)
+              </p>
               <p className="text-xs font-extrabold text-amber-400">
                 Rp {totalPrice.toLocaleString("id-ID")}
               </p>

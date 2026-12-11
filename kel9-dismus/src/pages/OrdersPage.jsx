@@ -10,6 +10,7 @@ import {
   Sparkles,
   ShoppingBag,
   RotateCcw,
+  Utensils,
 } from "lucide-react";
 
 import EmptyState from "../components/EmptyState";
@@ -48,6 +49,39 @@ const getPaymentMethod = (order) => {
   return "Cash";
 };
 
+const getPaymentInfo = (order) => {
+  if (Array.isArray(order.pembayaran) && order.pembayaran.length > 0) {
+    return order.pembayaran[0];
+  }
+  if (order.pembayaran && typeof order.pembayaran === "object") {
+    return order.pembayaran;
+  }
+  return {};
+};
+
+// Helper Ekstrak Daftar Item Pesanan
+const getOrderItems = (order, detailsMap = {}) => {
+  const rawItems =
+    order.detail_pesanan ||
+    order.pesanan_detail ||
+    order.order_items ||
+    order.items ||
+    detailsMap[order.id] ||
+    [];
+
+  if (!Array.isArray(rawItems)) return [];
+
+  return rawItems.map((item, idx) => ({
+    key: item.id || `${order.id}-${idx}`,
+    nama:
+      item.menu?.nama_menu ||
+      item.nama_menu ||
+      item.name ||
+      `Menu #${item.menu_id || idx + 1}`,
+    jumlah: Number(item.jumlah ?? item.qty ?? item.quantity ?? 1),
+  }));
+};
+
 export default function OrdersPage({
   orders = [],
   onStatus,
@@ -58,6 +92,48 @@ export default function OrdersPage({
   const [filterStatus, setFilterStatus] = useState("Semua");
   const [filterPayment, setFilterPayment] = useState("Semua");
   const [updatingId, setUpdatingId] = useState(null);
+  const [detailsMap, setDetailsMap] = useState({});
+
+  // Fallback: ambil detail_pesanan jika prop orders belum menyertakan relasi item
+  useEffect(() => {
+    if (!supabase || !Array.isArray(orders) || orders.length === 0) return;
+
+    const missingIds = orders
+      .filter(
+        (o) =>
+          !Array.isArray(o.detail_pesanan) &&
+          !Array.isArray(o.pesanan_detail) &&
+          !Array.isArray(o.order_items) &&
+          !Array.isArray(o.items)
+      )
+      .map((o) => o.id);
+
+    if (missingIds.length === 0) return;
+
+    let cancelled = false;
+
+    async function fetchOrderDetails() {
+      const { data, error } = await supabase
+        .from("detail_pesanan")
+        .select("id, pesanan_id, menu_id, jumlah, menu(nama_menu)")
+        .in("pesanan_id", missingIds);
+
+      if (cancelled || error || !Array.isArray(data)) return;
+
+      const grouped = {};
+      for (const row of data) {
+        if (!grouped[row.pesanan_id]) grouped[row.pesanan_id] = [];
+        grouped[row.pesanan_id].push(row);
+      }
+      setDetailsMap(grouped);
+    }
+
+    fetchOrderDetails();
+
+    return () => {
+      cancelled = true;
+    };
+  }, [orders]);
 
   // Realtime listener untuk perubahan status dan pesanan baru
   useEffect(() => {
@@ -75,14 +151,18 @@ export default function OrdersPage({
     return () => {
       supabase.removeChannel(channel);
     };
-  }, []);
+  }, [onRefresh]);
 
-  // Filter Data Pesanan
+  // Filter Data Pesanan (termasuk pencarian berdasarkan nama menu yang dipesan)
   const filteredOrders = useMemo(() => {
     return orders.filter((o) => {
       const method = getPaymentMethod(o);
+      const itemsText = getOrderItems(o, detailsMap)
+        .map((it) => it.nama)
+        .join(" ");
+
       const matchQuery =
-        `${o.kode_pesanan || ""} ${o.status || ""} ${o.catatan || ""} ${method}`
+        `${o.kode_pesanan || ""} ${o.status || ""} ${o.catatan || ""} ${method} ${itemsText}`
           .toLowerCase()
           .includes(query.toLowerCase());
 
@@ -97,7 +177,7 @@ export default function OrdersPage({
 
       return matchQuery && matchStatus && matchPayment;
     });
-  }, [orders, query, filterStatus, filterPayment]);
+  }, [orders, query, filterStatus, filterPayment, detailsMap]);
 
   // Statistik Ringkasan
   const stats = useMemo(() => {
@@ -114,9 +194,57 @@ export default function OrdersPage({
   async function handleStatusChange(order, newStatus) {
     if (!onStatus || newStatus === order.status) return;
 
+    const paymentMethod = getPaymentMethod(order);
+    const isQris = paymentMethod.toUpperCase().includes("QRIS");
+    const paymentInfo = getPaymentInfo(order);
+    const isLunas = paymentInfo?.status_pembayaran === "Lunas";
+
+    // 1. Jika QRIS belum lunas, blokir perubahan ke Dikonfirmasi / Diproses / Selesai
+    if (
+      isQris &&
+      !isLunas &&
+      ["Dikonfirmasi", "Diproses", "Selesai"].includes(newStatus)
+    ) {
+      onError?.(
+        "Pembayaran QRIS belum lunas. Pesanan tidak dapat dikonfirmasi atau diproses sebelum pembayaran QRIS berhasil."
+      );
+      return;
+    }
+
+    // 2. Jika Cash belum lunas dan langsung lompat ke Diproses/Selesai tanpa Dikonfirmasi
+    if (
+      !isQris &&
+      !isLunas &&
+      (newStatus === "Diproses" || newStatus === "Selesai")
+    ) {
+      onError?.(
+        "Pesanan Cash belum lunas. Klik 'Dikonfirmasi' terlebih dahulu setelah pelanggan membayar tunai di kasir."
+      );
+      return;
+    }
+
     setUpdatingId(order.id);
     try {
+      // 3. Saat Cash diubah menjadi "Dikonfirmasi", ubah pembayaran jadi Lunas + catat jam realtime
+      if (!isQris && newStatus === "Dikonfirmasi" && !isLunas) {
+        const nominalBayar = Number(
+          paymentInfo?.total_bayar || order.total_harga || order.total_amount || 0
+        );
+
+        const { error: payError } = await supabase
+          .from("pembayaran")
+          .update({
+            status_pembayaran: "Lunas",
+            total_bayar: nominalBayar,
+            dibayar_pada: new Date().toISOString(),
+          })
+          .eq("pesanan_id", order.id);
+
+        if (payError) throw payError;
+      }
+
       await onStatus(order, newStatus);
+      await onRefresh?.();
     } catch (error) {
       onError?.(`Gagal memperbarui status pesanan: ${error.message}`);
     } finally {
@@ -207,7 +335,7 @@ export default function OrdersPage({
           <input
             type="text"
             className="w-full rounded-2xl border border-stone-200 py-2.5 pl-10 pr-4 text-xs font-medium text-stone-800 outline-none transition focus:border-amber-500 focus:ring-2 focus:ring-amber-500/20"
-            placeholder="Cari kode pesanan, catatan, atau metode..."
+            placeholder="Cari kode pesanan, menu dipesan, catatan, atau metode..."
             value={query}
             onChange={(e) => setQuery(e.target.value)}
           />
@@ -253,15 +381,16 @@ export default function OrdersPage({
           />
         ) : (
           <div className="overflow-x-auto">
-            <table className="w-full min-w-[950px] text-left text-xs">
+            <table className="w-full min-w-[1120px] text-left text-xs">
               <thead className="bg-stone-100/70 font-extrabold text-stone-600 uppercase tracking-wider border-b border-stone-200/60">
                 <tr>
                   <th className="px-5 py-4">Kode Pesanan</th>
+                  <th className="px-5 py-4">Menu Dipesan</th>
                   <th className="px-5 py-4">Waktu Transaksi</th>
                   <th className="px-5 py-4">Metode Bayar</th>
                   <th className="px-5 py-4">Total</th>
                   <th className="px-5 py-4">Status Saat Ini</th>
-                  <th className="px-5 py-1 text-right pr-28">Aksi</th>
+                  <th className="px-5 py-4 text-right pr-28">Aksi</th>
                 </tr>
               </thead>
 
@@ -270,26 +399,50 @@ export default function OrdersPage({
                   const paymentMethod = getPaymentMethod(o);
                   const isQris = paymentMethod.toUpperCase().includes("QRIS");
                   const nextStatus = NEXT_STATUS_MAP[o.status];
+                  const orderedItems = getOrderItems(o, detailsMap);
 
                   return (
                     <tr key={o.id} className="transition hover:bg-stone-50/70">
-                      <td className="px-5 py-4">
+                      <td className="px-5 py-4 align-top">
                         <span className="font-extrabold text-stone-800">
                           {o.kode_pesanan || `#${o.id}`}
                         </span>
                         {o.catatan && (
-                          <p className="mt-0.5 text-[11px] text-stone-400 italic line-clamp-1">
+                          <p className="mt-0.5 text-[11px] text-stone-400 italic line-clamp-2">
                             Catatan: {o.catatan}
                           </p>
                         )}
                       </td>
 
-                      <td className="px-5 py-4 text-stone-600 font-medium whitespace-nowrap">
+                      {/* Daftar Menu yang Dipesan */}
+                      <td className="px-5 py-4 align-top max-w-[260px]">
+                        {orderedItems.length === 0 ? (
+                          <span className="text-[11px] italic text-stone-400">
+                            Detail item tidak tersedia
+                          </span>
+                        ) : (
+                          <ul className="space-y-1">
+                            {orderedItems.map((item) => (
+                              <li
+                                key={item.key}
+                                className="flex items-center gap-1.5 text-[11px] font-semibold text-stone-700"
+                              >
+                                <span className="inline-flex items-center justify-center rounded-md bg-amber-100 px-1.5 py-0.5 text-[10px] font-extrabold text-amber-800 shrink-0">
+                                  {item.jumlah}x
+                                </span>
+                                <span className="truncate">{item.nama}</span>
+                              </li>
+                            ))}
+                          </ul>
+                        )}
+                      </td>
+
+                      <td className="px-5 py-4 align-top text-stone-600 font-medium whitespace-nowrap">
                         {tanggal(o, true)}
                       </td>
 
                       {/* Badge Metode Pembayaran */}
-                      <td className="px-5 py-4 whitespace-nowrap">
+                      <td className="px-5 py-4 align-top whitespace-nowrap">
                         {isQris ? (
                           <span className="inline-flex items-center gap-1.5 rounded-full bg-amber-100 px-3 py-1 text-[11px] font-bold text-amber-800 border border-amber-200">
                             <QrCode size={13} className="text-amber-600" />
@@ -303,16 +456,16 @@ export default function OrdersPage({
                         )}
                       </td>
 
-                      <td className="px-5 py-4 font-black text-amber-600 text-sm whitespace-nowrap">
+                      <td className="px-5 py-4 align-top font-black text-amber-600 text-sm whitespace-nowrap">
                         {rupiah(o.total_harga || o.total_amount || 0)}
                       </td>
 
-                      <td className="px-5 py-4 whitespace-nowrap">
+                      <td className="px-5 py-4 align-top whitespace-nowrap">
                         <StatusBadge status={o.status} />
                       </td>
 
                       {/* Tombol Pintasan Alur + Dropdown Select */}
-                      <td className="px-5 py-4 whitespace-nowrap">
+                      <td className="px-5 py-4 align-top whitespace-nowrap">
                         <div className="flex items-center justify-end gap-2">
                           {nextStatus && (
                             <button

@@ -1,5 +1,5 @@
-import React, { useState, useEffect } from "react";
-import { Boxes, Utensils, RotateCcw } from "lucide-react";
+import React, { useState, useEffect, useRef } from "react";
+import { Boxes, Utensils, RotateCcw, AlertTriangle } from "lucide-react";
 import Swal from "sweetalert2";
 import {
   getMenusWithPortions,
@@ -15,6 +15,12 @@ export default function MenuManagement({ onRefresh }) {
   const [selectedMenu, setSelectedMenu] = useState(null);
   const [isRecipeModalOpen, setIsRecipeModalOpen] = useState(false);
   const [loading, setLoading] = useState(true);
+  const hasShownPopupRef = useRef(false);
+
+  const openRecipeModal = (menu) => {
+    setSelectedMenu(menu);
+    setIsRecipeModalOpen(true);
+  };
 
   const fetchData = async () => {
     setLoading(true);
@@ -28,8 +34,32 @@ export default function MenuManagement({ onRefresh }) {
         .order("nama_bahan", { ascending: true });
       setRawMaterials(stockData || []);
 
-      // Trigger refresh data stok ke App.jsx agar StockPage ikut ter-update secara global
       if (onRefresh) await onRefresh();
+
+      // Munculkan pop-up jika ada menu yang belum ditentukan stok/resepnya
+      const unconfigured = (menuData || []).filter((m) => !m.has_recipe);
+      if (unconfigured.length > 0 && !hasShownPopupRef.current) {
+        hasShownPopupRef.current = true;
+        const listNames = unconfigured
+          .slice(0, 5)
+          .map((m) => `• <strong>${m.nama_menu}</strong>`)
+          .join("<br/>");
+
+        const res = await Swal.fire({
+          icon: "warning",
+          title: "Update Stok Menu Diperlukan",
+          html: `Terdapat <strong>${unconfigured.length} menu</strong> yang belum ditentukan stok/resepnya (belum tampil di pelanggan):<br/><div style="text-align:left;margin-top:8px;padding:8px 12px;background:#fffbeb;border-radius:10px;font-size:13px;">${listNames}</div>`,
+          showCancelButton: true,
+          confirmButtonColor: "#d97706",
+          cancelButtonColor: "#6b7280",
+          confirmButtonText: "Update Stok Sekarang",
+          cancelButtonText: "Tutup",
+        });
+
+        if (res.isConfirmed) {
+          openRecipeModal(unconfigured[0]);
+        }
+      }
     } catch (err) {
       console.error("Gagal memuat data menu & stok:", err);
     } finally {
@@ -37,7 +67,6 @@ export default function MenuManagement({ onRefresh }) {
     }
   };
 
-  // Load awal & Realtime Subscription Supabase untuk stok bahan baku & resep
   useEffect(() => {
     fetchData();
 
@@ -65,11 +94,6 @@ export default function MenuManagement({ onRefresh }) {
     };
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
-
-  const openRecipeModal = (menu) => {
-    setSelectedMenu(menu);
-    setIsRecipeModalOpen(true);
-  };
 
   const handleClearCard = async (menu) => {
     const confirm = await Swal.fire({
@@ -123,11 +147,20 @@ export default function MenuManagement({ onRefresh }) {
           const resepItems = menu.menu_bahan_baku || [];
           const pcsAdonan = menu.pcs_per_adonan;
           const pcsPorsi = menu.pcs_per_porsi;
+          const isUnconfigured = !menu.has_recipe;
+          const isOutOfStock =
+            Boolean(menu.has_recipe) && Number(menu.estimasi_porsi ?? 0) <= 0;
 
           return (
             <div
               key={menu.id}
-              className="flex flex-col justify-between rounded-3xl border border-stone-200/80 bg-white p-5 shadow-sm hover:shadow-md transition"
+              className={`flex flex-col justify-between rounded-3xl border p-5 shadow-sm hover:shadow-md transition ${
+                isUnconfigured
+                  ? "border-amber-300 bg-amber-50/30"
+                  : isOutOfStock
+                  ? "border-rose-200 bg-rose-50/30"
+                  : "border-stone-200/80 bg-white"
+              }`}
             >
               <div>
                 <div className="flex items-start justify-between gap-2">
@@ -139,7 +172,7 @@ export default function MenuManagement({ onRefresh }) {
                   </span>
                 </div>
 
-                <div className="mt-2.5 flex items-center gap-2">
+                <div className="mt-2.5 flex flex-wrap items-center gap-2">
                   {menu.has_recipe ? (
                     <span
                       className={`inline-flex items-center gap-1.5 rounded-full px-3 py-1 text-xs font-bold ${
@@ -147,10 +180,14 @@ export default function MenuManagement({ onRefresh }) {
                           ? "bg-emerald-100 text-emerald-800"
                           : menu.estimasi_porsi > 0
                           ? "bg-amber-100 text-amber-800"
-                          : "bg-rose-100 text-rose-800"
+                          : "bg-rose-100 text-rose-800 border border-rose-200"
                       }`}
                     >
-                      <Boxes size={14} />
+                      {menu.estimasi_porsi > 0 ? (
+                        <Boxes size={14} />
+                      ) : (
+                        <AlertTriangle size={14} />
+                      )}
                       <span>
                         {menu.estimasi_porsi > 0
                           ? `Tersedia ${menu.estimasi_porsi} Porsi`
@@ -158,8 +195,15 @@ export default function MenuManagement({ onRefresh }) {
                       </span>
                     </span>
                   ) : (
-                    <span className="inline-flex items-center gap-1.5 rounded-full bg-stone-100 px-3 py-1 text-xs font-bold text-stone-500">
-                      Belum Konfigurasi Porsi / Resep
+                    <span className="inline-flex items-center gap-1.5 rounded-full bg-amber-100 px-3 py-1 text-xs font-extrabold text-amber-800 border border-amber-200">
+                      <AlertTriangle size={13} />
+                      Belum Ditentukan Stok (Tersembunyi di Pelanggan)
+                    </span>
+                  )}
+
+                  {menu.tersedia === false && (
+                    <span className="inline-flex items-center rounded-full bg-stone-200 px-2.5 py-1 text-xs font-bold text-stone-700">
+                      Menu Nonaktif
                     </span>
                   )}
                 </div>
@@ -209,10 +253,14 @@ export default function MenuManagement({ onRefresh }) {
                 <button
                   type="button"
                   onClick={() => openRecipeModal(menu)}
-                  className="flex-1 flex items-center justify-center gap-2 rounded-2xl bg-stone-100 py-2.5 text-xs font-bold text-stone-700 hover:bg-amber-50 hover:text-amber-700 transition"
+                  className={`flex-1 flex items-center justify-center gap-2 rounded-2xl py-2.5 text-xs font-bold transition ${
+                    isUnconfigured
+                      ? "bg-amber-600 text-white hover:bg-amber-700 shadow-xs"
+                      : "bg-stone-100 text-stone-700 hover:bg-amber-50 hover:text-amber-700"
+                  }`}
                 >
                   <Utensils size={14} />
-                  <span>Atur Resep & Porsi</span>
+                  <span>{isUnconfigured ? "Update Stok & Resep" : "Atur Resep & Porsi"}</span>
                 </button>
 
                 {menu.has_recipe && (

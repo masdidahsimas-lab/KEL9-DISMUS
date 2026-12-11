@@ -1,4 +1,4 @@
-
+import { useState, useEffect } from "react";
 import {
   Menu,
   RefreshCw,
@@ -8,6 +8,7 @@ import {
 } from "lucide-react";
 
 import { useCart } from "../context/CartContext";
+import { supabase } from "../lib/supabase";
 
 export default function Header({
   title,
@@ -19,27 +20,63 @@ export default function Header({
   role = "pelanggan",
 }) {
   const { totalItems = 0, setCartOpen } = useCart();
+  const [liveName, setLiveName] = useState("");
+
+  // Reset override nama saat akun berganti / logout
+  useEffect(() => {
+    setLiveName("");
+  }, [user?.id]);
+
+  // Dengarkan pembaruan profil secara langsung (dari ProfilePage maupun Supabase Auth)
+  useEffect(() => {
+    const handleProfileUpdated = (event) => {
+      if (event?.detail?.nama_lengkap) {
+        setLiveName(event.detail.nama_lengkap);
+      }
+    };
+
+    window.addEventListener("dimsumku:profile-updated", handleProfileUpdated);
+
+    const {
+      data: { subscription },
+    } = supabase.auth.onAuthStateChange((_event, session) => {
+      const updatedMetaName =
+        session?.user?.user_metadata?.full_name ||
+        session?.user?.user_metadata?.nama;
+      if (updatedMetaName) {
+        setLiveName(updatedMetaName);
+      }
+    });
+
+    return () => {
+      window.removeEventListener(
+        "dimsumku:profile-updated",
+        handleProfileUpdated
+      );
+      subscription.unsubscribe();
+    };
+  }, []);
 
   const displayName =
+    liveName ||
     user?.user_metadata?.full_name ||
+    user?.user_metadata?.nama ||
+    user?.profile?.nama_lengkap ||
+    user?.nama_lengkap ||
     user?.email?.split("@")[0] ||
     "Pengguna";
 
-  const isCustomer = role === "pelanggan";
+  const activeRole = (
+    user?.profile?.role ||
+    user?.role ||
+    role ||
+    "pelanggan"
+  ).toLowerCase();
 
-  const handleLogoutClick = () => {
-    const confirmed = window.confirm(
-      "Apakah Anda yakin ingin keluar dari akun ini?"
-    );
-
-    if (confirmed && typeof onLogout === "function") {
-      onLogout();
-    }
-  };
+  const isCustomer = activeRole === "pelanggan";
 
   return (
     <header className="sticky top-0 z-30 flex items-center justify-between border-b border-stone-200 bg-white/90 px-4 py-3.5 backdrop-blur-md sm:px-7">
-
       {/* Kiri: Tombol Hamburger dan Judul */}
       <div className="flex items-center gap-3">
         <button
@@ -66,7 +103,6 @@ export default function Header({
 
       {/* Kanan: Keranjang, Refresh, dan Auth */}
       <div className="flex items-center gap-2 sm:gap-3">
-
         {/* Keranjang Belanja */}
         {isCustomer && (
           <button
@@ -77,9 +113,7 @@ export default function Header({
           >
             <ShoppingBag className="text-amber-600" size={18} />
 
-            <span className="hidden sm:inline">
-              Keranjang
-            </span>
+            <span className="hidden sm:inline">Keranjang</span>
 
             {totalItems > 0 && (
               <span className="flex h-5 min-w-5 items-center justify-center rounded-full bg-rose-500 px-1 text-[10px] font-bold text-white">
@@ -108,12 +142,10 @@ export default function Header({
         {user ? (
           <div className="flex items-center gap-2 border-l border-stone-200 pl-3">
             <div className="hidden text-right md:block">
-              <p className="text-xs font-bold text-stone-800">
-                {displayName}
-              </p>
+              <p className="text-xs font-bold text-stone-800">{displayName}</p>
 
               <p className="text-[10px] capitalize text-stone-400">
-                {role}
+                {activeRole}
               </p>
             </div>
 
@@ -125,9 +157,7 @@ export default function Header({
             >
               <LogOut size={16} />
 
-              <span className="hidden sm:inline">
-                Keluar
-              </span>
+              <span className="hidden sm:inline">Keluar</span>
             </button>
           </div>
         ) : (

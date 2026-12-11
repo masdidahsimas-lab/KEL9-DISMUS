@@ -18,6 +18,7 @@ import { supabase } from "../lib/supabase";
 export default function ProfilePage({ user, role = "pelanggan", onRefresh }) {
   const [loading, setLoading] = useState(false);
   const [passLoading, setPassLoading] = useState(false);
+  const [stableRole, setStableRole] = useState(role);
 
   // Form Profil Informasi Diri
   const [form, setForm] = useState({
@@ -33,28 +34,51 @@ export default function ProfilePage({ user, role = "pelanggan", onRefresh }) {
     confirmPassword: "",
   });
 
+  // Jaga role tetap stabil saat proses simpan berlangsung
+  useEffect(() => {
+    if (!loading && role) {
+      setStableRole(role);
+    }
+  }, [role, loading]);
+
   useEffect(() => {
     if (user) {
       setForm({
         nama:
           user.user_metadata?.full_name ||
           user.user_metadata?.nama ||
+          user.profile?.nama_lengkap ||
+          user.nama_lengkap ||
           user.email?.split("@")[0] ||
           "",
         email: user.email || "",
-        phone: user.user_metadata?.phone || user.user_metadata?.no_hp || "",
-        alamat: user.user_metadata?.alamat || "",
+        phone:
+          user.user_metadata?.phone ||
+          user.user_metadata?.no_hp ||
+          user.profile?.no_hp ||
+          "",
+        alamat:
+          user.user_metadata?.alamat ||
+          user.profile?.alamat ||
+          "",
       });
     }
   }, [user]);
 
-  // Realtime listener jika data profil/role diubah di database
+  // Realtime listener khusus baris profil user aktif
   useEffect(() => {
+    if (!user?.id) return;
+
     const channel = supabase
-      .channel("profile-realtime")
+      .channel(`profile-realtime-${user.id}`)
       .on(
         "postgres_changes",
-        { event: "*", schema: "public" },
+        {
+          event: "UPDATE",
+          schema: "public",
+          table: "users",
+          filter: `id=eq.${user.id}`,
+        },
         () => {
           onRefresh?.();
         }
@@ -64,13 +88,17 @@ export default function ProfilePage({ user, role = "pelanggan", onRefresh }) {
     return () => {
       supabase.removeChannel(channel);
     };
-  }, []);
+  }, [user?.id, onRefresh]);
 
   // Handle Update Informasi Profil
   const handleUpdateProfile = async (e) => {
     e.preventDefault();
 
-    if (!form.nama.trim()) {
+    const namaBaru = form.nama.trim();
+    const phoneBaru = form.phone.trim();
+    const alamatBaru = form.alamat.trim();
+
+    if (!namaBaru) {
       Swal.fire({
         icon: "warning",
         title: "Nama Tidak Boleh Kosong",
@@ -83,17 +111,43 @@ export default function ProfilePage({ user, role = "pelanggan", onRefresh }) {
     setLoading(true);
 
     try {
+      // 1. Update metadata user di Supabase Auth sekaligus menyamakan role aktif
       const { error } = await supabase.auth.updateUser({
         data: {
-          full_name: form.nama.trim(),
-          nama: form.nama.trim(),
-          phone: form.phone.trim(),
-          no_hp: form.phone.trim(),
-          alamat: form.alamat.trim(),
+          full_name: namaBaru,
+          nama: namaBaru,
+          phone: phoneBaru,
+          no_hp: phoneBaru,
+          alamat: alamatBaru,
+          role: stableRole,
         },
       });
 
       if (error) throw error;
+
+      // 2. Sinkronkan nama_lengkap ke tabel profil di database
+      if (user?.id) {
+        await supabase
+          .from("users")
+          .update({ nama_lengkap: namaBaru })
+          .eq("id", user.id);
+
+        await supabase
+          .from("profiles")
+          .update({ nama_lengkap: namaBaru })
+          .eq("id", user.id);
+      }
+
+      // 3. Beri tahu Header secara instan tanpa perlu refresh browser
+      window.dispatchEvent(
+        new CustomEvent("dimsumku:profile-updated", {
+          detail: { nama_lengkap: namaBaru },
+        })
+      );
+
+      if (onRefresh) await onRefresh();
+
+      setLoading(false);
 
       Swal.fire({
         icon: "success",
@@ -102,17 +156,14 @@ export default function ProfilePage({ user, role = "pelanggan", onRefresh }) {
         timer: 1800,
         showConfirmButton: false,
       });
-
-      if (onRefresh) await onRefresh();
     } catch (err) {
+      setLoading(false);
       Swal.fire({
         icon: "error",
         title: "Gagal Memperbarui Profil",
         text: err.message || "Terjadi kesalahan saat menyimpan perubahan.",
         confirmButtonColor: "#e11d48",
       });
-    } finally {
-      setLoading(false);
     }
   };
 
@@ -160,6 +211,7 @@ export default function ProfilePage({ user, role = "pelanggan", onRefresh }) {
       if (error) throw error;
 
       setPasswordForm({ newPassword: "", confirmPassword: "" });
+      setPassLoading(false);
 
       Swal.fire({
         icon: "success",
@@ -169,14 +221,13 @@ export default function ProfilePage({ user, role = "pelanggan", onRefresh }) {
         showConfirmButton: false,
       });
     } catch (err) {
+      setPassLoading(false);
       Swal.fire({
         icon: "error",
         title: "Gagal Mengubah Password",
         text: err.message || "Terjadi kesalahan sistem.",
         confirmButtonColor: "#e11d48",
       });
-    } finally {
-      setPassLoading(false);
     }
   };
 
@@ -189,8 +240,8 @@ export default function ProfilePage({ user, role = "pelanggan", onRefresh }) {
       })
     : "-";
 
-  const isManager = role === "manajer" || role === "manager";
-  const isStaff = role === "karyawan";
+  const isManager = stableRole === "manajer" || stableRole === "manager";
+  const isStaff = stableRole === "karyawan";
 
   return (
     <div className="space-y-6 max-w-5xl mx-auto">
@@ -283,7 +334,7 @@ export default function ProfilePage({ user, role = "pelanggan", onRefresh }) {
                 {/* Nama Lengkap */}
                 <div>
                   <label className="block text-xs font-bold text-stone-700 mb-1.5">
-                    Nama Lengkap
+                    Nama Lengkap <span className="text-rose-500">*</span>
                   </label>
                   <div className="relative">
                     <User
@@ -323,10 +374,11 @@ export default function ProfilePage({ user, role = "pelanggan", onRefresh }) {
                 </div>
               </div>
 
-              {/* No WhatsApp / Telepon */}
+              {/* No WhatsApp / Telepon (Opsional) */}
               <div>
                 <label className="block text-xs font-bold text-stone-700 mb-1.5">
-                  Nomor WhatsApp / Telepon
+                  Nomor WhatsApp / Telepon{" "}
+                  <span className="font-normal text-stone-400">(Opsional)</span>
                 </label>
                 <div className="relative">
                   <Phone
@@ -335,7 +387,6 @@ export default function ProfilePage({ user, role = "pelanggan", onRefresh }) {
                   />
                   <input
                     type="tel"
-                    required
                     value={form.phone}
                     onChange={(e) =>
                       setForm({ ...form, phone: e.target.value })
@@ -346,11 +397,15 @@ export default function ProfilePage({ user, role = "pelanggan", onRefresh }) {
                 </div>
               </div>
 
-              {/* Alamat Domisili / Pengiriman */}
+              {/* Alamat Domisili / Pengiriman (Opsional) */}
               <div>
                 <label className="block text-xs font-bold text-stone-700 mb-1.5">
                   Alamat Lengkap{" "}
-                  {role === "pelanggan" && "(Untuk Pengiriman / Delivery)"}
+                  <span className="font-normal text-stone-400">
+                    {stableRole === "pelanggan"
+                      ? "(Opsional - Untuk Pengiriman / Delivery)"
+                      : "(Opsional)"}
+                  </span>
                 </label>
                 <div className="relative">
                   <MapPin
@@ -359,7 +414,6 @@ export default function ProfilePage({ user, role = "pelanggan", onRefresh }) {
                   />
                   <textarea
                     rows="3"
-                    required
                     value={form.alamat}
                     onChange={(e) =>
                       setForm({ ...form, alamat: e.target.value })

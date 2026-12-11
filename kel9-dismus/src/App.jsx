@@ -48,7 +48,10 @@ const labels = {
 };
 
 const getUserRole = (user) => {
+  if (!user) return "pelanggan";
+
   const rawRole =
+    user?.profile?.role ||
     user?.user_metadata?.role ||
     user?.user_metadata?.akses ||
     user?.app_metadata?.role ||
@@ -57,12 +60,17 @@ const getUserRole = (user) => {
 
   const roleFromMeta = String(rawRole).toLowerCase().trim();
   const validRoles = ["pelanggan", "karyawan", "manajer", "manager"];
+  if (validRoles.includes(roleFromMeta)) return roleFromMeta;
+
+  const savedUserId = localStorage.getItem("dimsum_user_id");
   const savedRole = String(localStorage.getItem("dimsum_user_role") || "")
     .toLowerCase()
     .trim();
 
-  if (validRoles.includes(roleFromMeta)) return roleFromMeta;
-  if (validRoles.includes(savedRole)) return savedRole;
+  if (savedUserId === user.id && validRoles.includes(savedRole)) {
+    return savedRole;
+  }
+
   return "pelanggan";
 };
 
@@ -83,14 +91,20 @@ function MainApp() {
   const [checkoutLoading] = useState(false);
   const { cart } = useCart();
 
+  // Deklarasikan role helper sebelum useEffect agar tidak terkena ReferenceError
+  const isManager = role === "manajer" || role === "manager";
+  const isManagerOrStaff = isManager || role === "karyawan";
+
   const applyUser = useCallback((nextUser) => {
     const nextRole = getUserRole(nextUser);
     setUser(nextUser);
     setRole(nextRole);
 
-    if (nextUser) {
+    if (nextUser?.id) {
+      localStorage.setItem("dimsum_user_id", nextUser.id);
       localStorage.setItem("dimsum_user_role", nextRole);
     } else {
+      localStorage.removeItem("dimsum_user_id");
       localStorage.removeItem("dimsum_user_role");
     }
   }, []);
@@ -139,9 +153,18 @@ function MainApp() {
     if (!supabase) return;
 
     const { data: authListener } = supabase.auth.onAuthStateChange(
-      (_event, session) => {
-        const nextUser = session?.user ?? null;
-        applyUser(nextUser);
+      async (event, session) => {
+        if (event === "SIGNED_OUT" || !session?.user) {
+          applyUser(null);
+          return;
+        }
+
+        const userRes = await getCurrentUser();
+        if (userRes?.data) {
+          applyUser(userRes.data);
+        } else {
+          applyUser(session.user);
+        }
       }
     );
 
@@ -167,6 +190,37 @@ function MainApp() {
     const timeout = setTimeout(() => setMessage(""), 3500);
     return () => clearTimeout(timeout);
   }, [message]);
+
+  useEffect(() => {
+    if (loading || !isManagerOrStaff || !user?.id || page === "resep") return;
+
+    const unconfiguredMenus = menus.filter((m) => !m.has_recipe);
+    if (unconfiguredMenus.length === 0) return;
+
+    const popupKey = `dimsum_unconfigured_stock_popup_${user.id}`;
+    if (sessionStorage.getItem(popupKey)) return;
+    sessionStorage.setItem(popupKey, "1");
+
+    const listHtml = unconfiguredMenus
+      .slice(0, 5)
+      .map((m) => `• <strong>${m.nama_menu}</strong>`)
+      .join("<br/>");
+
+    Swal.fire({
+      icon: "warning",
+      title: "Update Stok Menu",
+      html: `Terdapat <strong>${unconfiguredMenus.length} menu</strong> yang belum ditentukan stok/resepnya (belum muncul di pelanggan):<br/><div style="text-align:left;margin-top:8px;padding:8px 12px;background:#fffbeb;border-radius:10px;font-size:13px;">${listHtml}</div>`,
+      showCancelButton: true,
+      confirmButtonColor: "#d97706",
+      cancelButtonColor: "#6b7280",
+      confirmButtonText: "Update Stok Sekarang",
+      cancelButtonText: "Nanti Saja",
+    }).then((res) => {
+      if (res.isConfirmed) {
+        setPage("resep");
+      }
+    });
+  }, [loading, isManagerOrStaff, user?.id, menus, page]);
 
   async function handleCheckoutProcess() {
     if (checkoutLoading) return;
@@ -249,9 +303,6 @@ function MainApp() {
     });
   }
 
-  const isManager = role === "manajer" || role === "manager";
-  const isManagerOrStaff = isManager || role === "karyawan";
-
   const renderManagerContent = () => {
     switch (page) {
       case "dashboard":
@@ -275,6 +326,7 @@ function MainApp() {
             onRefresh={refresh}
             onError={setError}
             onMessage={setMessage}
+            onNavigate={setPage}
           />
         );
       case "resep":
