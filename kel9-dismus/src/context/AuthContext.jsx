@@ -9,40 +9,77 @@ export function AuthProvider({ children }) {
   const [loading, setLoading] = useState(true);
 
   useEffect(() => {
-    // 1. CEK SESI SAAT REFRESH HALAMAN (Mencegah Auto-Logout saat F5/Refresh)
-    const initSession = async () => {
-      try {
-        const { data: { session } } = await supabase.auth.getSession();
+    let isMounted = true;
+
+    const verifySession = async () => {
+      const {
+        data: { session },
+      } = await supabase.auth.getSession();
+
+      if (session) {
+        // Validasi langsung ke server Supabase apakah user masih ada di database
+        const { data: userData, error } = await supabase.auth.getUser();
+
+        if (error || !userData?.user) {
+          await supabase.auth.signOut();
+          if (isMounted) {
+            setUser(null);
+            setLoading(false);
+          }
+          return;
+        }
+      }
+
+      if (isMounted) {
         setUser(session?.user ?? null);
-      } catch (err) {
-        console.error("Error getting session:", err);
-      } finally {
         setLoading(false);
       }
     };
 
-    initSession();
+    verifySession();
 
-    // 2. LISTEN PERUBAHAN AUTH (Login/Logout otomatis sync)
-    const { data: listener } = supabase.auth.onAuthStateChange((_event, session) => {
-      setUser(session?.user ?? null);
-      setLoading(false);
+    const {
+      data: { subscription },
+    } = supabase.auth.onAuthStateChange((event, session) => {
+      if (!isMounted) return;
+
+      if (event === "SIGNED_OUT" || !session?.user) {
+        setUser(null);
+        return;
+      }
+
+      // Pertahankan profile & role yang sudah aktif agar tidak berkedip saat updateUser
+      setUser((prevUser) => {
+        if (prevUser && prevUser.id === session.user.id) {
+          return {
+            ...prevUser,
+            ...session.user,
+            profile: prevUser.profile,
+            role: prevUser.role,
+          };
+        }
+        return session.user;
+      });
     });
 
     return () => {
-      listener?.subscription?.unsubscribe();
+      isMounted = false;
+      subscription.unsubscribe();
     };
   }, []);
 
-  // 3. FUNGSI REGISTRASI KARYAWAN OLEH MANAGER (ISOLATED CLIENT)
-  // Menggunakan instance Supabase sementara dengan persistSession: false
-  // agar akun karyawan yang baru didaftarkan TIDAK menggantikan sesi Manager yang sedang aktif!
-  const registerEmployee = async ({ email, password, fullName, role = "karyawan" }) => {
+  // Fungsi registrasi karyawan oleh Manager (Isolated Client)
+  const registerEmployee = async ({
+    email,
+    password,
+    fullName,
+    role = "karyawan",
+  }) => {
     try {
       const tempSupabase = createClient(
         import.meta.env.VITE_SUPABASE_URL,
         import.meta.env.VITE_SUPABASE_ANON_KEY,
-        { auth: { persistSession: false } } // PENTING: Jangan simpan sesi baru ke LocalStorage
+        { auth: { persistSession: false } }
       );
 
       const { data, error } = await tempSupabase.auth.signUp({

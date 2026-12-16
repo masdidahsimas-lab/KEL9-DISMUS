@@ -6,6 +6,9 @@ import {
   Trash2,
   Coffee,
   LoaderCircle,
+  AlertTriangle,
+  Boxes,
+  Utensils,
 } from "lucide-react";
 import Swal from "sweetalert2";
 
@@ -24,6 +27,7 @@ export default function MenuPage({
   onRefresh,
   onError,
   onMessage,
+  onNavigate,
 }) {
   const [query, setQuery] = useState("");
   const [modal, setModal] = useState(false);
@@ -41,7 +45,11 @@ export default function MenuPage({
 
   const [fieldErrors, setFieldErrors] = useState({});
 
-  // Realtime listener untuk perubahan data Menu di Supabase
+  const isUnconfiguredStock = (menuItem) => !menuItem?.has_recipe;
+
+  const isOutOfStock = (menuItem) =>
+    Boolean(menuItem?.has_recipe) && Number(menuItem?.estimasi_porsi ?? 0) <= 0;
+
   useEffect(() => {
     const channel = supabase
       .channel("menus-realtime")
@@ -57,9 +65,8 @@ export default function MenuPage({
     return () => {
       supabase.removeChannel(channel);
     };
-  }, []);
+  }, [onRefresh]);
 
-  // Mencari menu berdasarkan nama atau kategori
   const filtered = useMemo(
     () =>
       menus.filter((m) =>
@@ -70,7 +77,6 @@ export default function MenuPage({
     [menus, query]
   );
 
-  // Membuka modal tambah atau edit menu
   function open(item = null) {
     setEdit(item);
     setFieldErrors({});
@@ -97,7 +103,6 @@ export default function MenuPage({
     setModal(true);
   }
 
-  // Menyimpan menu baru atau memperbarui menu
   async function submit(e) {
     e.preventDefault();
 
@@ -105,7 +110,6 @@ export default function MenuPage({
 
     const errors = {};
 
-    // 1. Validasi Nama Menu
     const namaMenuError = validateInput({
       field: "Nama menu",
       value: form.nama_menu,
@@ -116,7 +120,6 @@ export default function MenuPage({
     });
     if (namaMenuError) errors.nama_menu = namaMenuError;
 
-    // 2. Validasi Kategori
     const kategoriError = validateInput({
       field: "Kategori",
       value: form.kategori,
@@ -125,7 +128,6 @@ export default function MenuPage({
     });
     if (kategoriError) errors.kategori = kategoriError;
 
-    // 3. Validasi Harga
     const harga = Number(form.harga);
     const hargaError = validateInput({
       field: "Harga menu",
@@ -137,7 +139,6 @@ export default function MenuPage({
     });
     if (hargaError) errors.harga = hargaError;
 
-    // 4. Validasi Deskripsi
     const deskripsiError = validateInput({
       field: "Deskripsi",
       value: form.deskripsi,
@@ -162,9 +163,10 @@ export default function MenuPage({
     setFieldErrors({});
 
     try {
+      const trimmedName = form.nama_menu.trim();
       const res = await saveMenu(
         {
-          nama_menu: form.nama_menu.trim(),
+          nama_menu: trimmedName,
           kategori: form.kategori.trim().toLowerCase() || "dimsum",
           harga: harga,
           deskripsi: form.deskripsi.trim(),
@@ -184,16 +186,33 @@ export default function MenuPage({
       }
 
       setModal(false);
-
-      Swal.fire({
-        icon: "success",
-        title: "Berhasil!",
-        text: edit ? "Menu berhasil diperbarui." : "Menu berhasil ditambahkan.",
-        timer: 2000,
-        showConfirmButton: false,
-      });
-
       await onRefresh?.();
+
+      // Munculkan pop-up Update Stok jika menu baru atau stoknya belum ditentukan
+      if (!edit || isUnconfiguredStock(edit)) {
+        const promptResult = await Swal.fire({
+          icon: "warning",
+          title: "Update Stok Menu",
+          html: `Menu <strong>"${trimmedName}"</strong> belum ditentukan stok/resepnya sehingga <strong>belum muncul di katalog pelanggan</strong>.<br/><br/>Atur stok & resep menu sekarang?`,
+          showCancelButton: true,
+          confirmButtonColor: "#d97706",
+          cancelButtonColor: "#6b7280",
+          confirmButtonText: "Update Stok Sekarang",
+          cancelButtonText: "Nanti Saja",
+        });
+
+        if (promptResult.isConfirmed) {
+          onNavigate?.("resep");
+        }
+      } else {
+        Swal.fire({
+          icon: "success",
+          title: "Berhasil!",
+          text: "Menu berhasil diperbarui.",
+          timer: 2000,
+          showConfirmButton: false,
+        });
+      }
     } catch (error) {
       Swal.fire({
         icon: "error",
@@ -206,7 +225,6 @@ export default function MenuPage({
     }
   }
 
-  // Menghapus menu dengan Konfirmasi SweetAlert
   async function remove(item) {
     const confirmResult = await Swal.fire({
       title: "Hapus Menu?",
@@ -300,68 +318,134 @@ export default function MenuPage({
         />
       ) : (
         <div className="grid gap-4 sm:grid-cols-2 xl:grid-cols-3">
-          {filtered.map((m) => (
-            <article
-              key={m.id}
-              className="rounded-2xl border border-stone-100 bg-white p-5 shadow-soft"
-            >
-              <div className="flex justify-between">
-                <div className="rounded-xl bg-brand-50 p-3 text-brand-600">
-                  <Coffee />
+          {filtered.map((m) => {
+            const belumStok = isUnconfiguredStock(m);
+            const habis = isOutOfStock(m);
+
+            return (
+              <article
+                key={m.id}
+                className={`rounded-2xl border p-5 shadow-soft transition ${
+                  belumStok
+                    ? "border-amber-300 bg-amber-50/30"
+                    : habis
+                    ? "border-rose-200 bg-rose-50/30"
+                    : "border-stone-100 bg-white"
+                }`}
+              >
+                <div className="flex items-start justify-between gap-2">
+                  <div
+                    className={`rounded-xl p-3 ${
+                      belumStok
+                        ? "bg-amber-100 text-amber-700"
+                        : habis
+                        ? "bg-rose-100 text-rose-600"
+                        : "bg-brand-50 text-brand-600"
+                    }`}
+                  >
+                    <Coffee />
+                  </div>
+
+                  {/* Badge Status & Stok */}
+                  <div className="flex flex-wrap justify-end gap-1.5">
+                    {belumStok ? (
+                      <span className="inline-flex items-center gap-1 rounded-full bg-amber-100 px-3 py-1 text-xs font-extrabold text-amber-800 border border-amber-200">
+                        <AlertTriangle size={13} />
+                        Stok Belum Ditentukan
+                      </span>
+                    ) : habis ? (
+                      <span className="inline-flex items-center gap-1 rounded-full bg-rose-100 px-3 py-1 text-xs font-extrabold text-rose-700 border border-rose-200">
+                        <AlertTriangle size={13} />
+                        Stok Habis (0 Porsi)
+                      </span>
+                    ) : !m.tersedia ? (
+                      <span className="h-fit rounded-full bg-stone-100 px-3 py-1 text-xs font-bold text-stone-500">
+                        Tidak tersedia
+                      </span>
+                    ) : (
+                      <>
+                        <span className="h-fit rounded-full bg-emerald-50 px-3 py-1 text-xs font-bold text-emerald-700">
+                          Tersedia
+                        </span>
+                        <span
+                          className={`inline-flex items-center gap-1 rounded-full px-2.5 py-1 text-xs font-bold ${
+                            m.estimasi_porsi <= 5
+                              ? "bg-amber-100 text-amber-800"
+                              : "bg-stone-100 text-stone-600"
+                          }`}
+                        >
+                          <Boxes size={12} />
+                          {m.estimasi_porsi} Porsi
+                        </span>
+                      </>
+                    )}
+                  </div>
                 </div>
 
-                <span
-                  className={`h-fit rounded-full px-3 py-1.5 text-sm font-bold ${
-                    m.tersedia
-                      ? "bg-emerald-50 text-emerald-700"
-                      : "bg-stone-100 text-stone-500"
+                <h3 className="mt-4 text-lg font-extrabold text-stone-800">
+                  {m.nama_menu}
+                </h3>
+
+                <p className="text-sm capitalize text-stone-500">
+                  {m.kategori || "Tanpa kategori"}
+                </p>
+
+                <p className="mt-3 min-h-10 text-sm leading-6 text-stone-600">
+                  {m.deskripsi || "Belum ada deskripsi."}
+                </p>
+
+                {belumStok && (
+                  <p className="mt-2 rounded-xl bg-amber-100/70 px-3 py-1.5 text-xs font-semibold text-amber-900">
+                    Menu belum tampil di pelanggan sebelum stok/resep diatur.
+                  </p>
+                )}
+
+                <p
+                  className={`mt-4 text-xl font-extrabold ${
+                    habis ? "text-stone-400 line-through" : "text-brand-700"
                   }`}
                 >
-                  {m.tersedia ? "Tersedia" : "Tidak tersedia"}
-                </span>
-              </div>
+                  {rupiah(m.harga)}
+                </p>
 
-              <h3 className="mt-4 text-lg font-extrabold">{m.nama_menu}</h3>
-
-              <p className="text-sm text-stone-500">
-                {m.kategori || "Tanpa kategori"}
-              </p>
-
-              <p className="mt-3 min-h-10 text-sm leading-6 text-stone-600">
-                {m.deskripsi || "Belum ada deskripsi."}
-              </p>
-
-              <p className="mt-4 text-xl font-extrabold text-brand-700">
-                {rupiah(m.harga)}
-              </p>
-
-              {/* Tombol Edit dan Hapus */}
-              <div className="mt-5 flex gap-2 border-t pt-4">
-                <Button
-                  type="button"
-                  variant="secondary"
-                  onClick={() => open(m)}
-                >
-                  <Edit3 size={16} />
-                  Edit
-                </Button>
-
-                <Button
-                  type="button"
-                  variant="danger"
-                  disabled={deleting === m.id}
-                  onClick={() => remove(m)}
-                >
-                  {deleting === m.id ? (
-                    <LoaderCircle className="animate-spin" size={16} />
-                  ) : (
-                    <Trash2 size={16} />
+                {/* Tombol Aksi */}
+                <div className="mt-5 flex flex-wrap gap-2 border-t pt-4">
+                  {belumStok && (
+                    <Button
+                      type="button"
+                      onClick={() => onNavigate?.("resep")}
+                    >
+                      <Utensils size={16} />
+                      Atur Stok
+                    </Button>
                   )}
-                  Hapus
-                </Button>
-              </div>
-            </article>
-          ))}
+
+                  <Button
+                    type="button"
+                    variant="secondary"
+                    onClick={() => open(m)}
+                  >
+                    <Edit3 size={16} />
+                    Edit
+                  </Button>
+
+                  <Button
+                    type="button"
+                    variant="danger"
+                    disabled={deleting === m.id}
+                    onClick={() => remove(m)}
+                  >
+                    {deleting === m.id ? (
+                      <LoaderCircle className="animate-spin" size={16} />
+                    ) : (
+                      <Trash2 size={16} />
+                    )}
+                    Hapus
+                  </Button>
+                </div>
+              </article>
+            );
+          })}
         </div>
       )}
 
@@ -372,6 +456,24 @@ export default function MenuPage({
           onClose={() => !saving && setModal(false)}
         >
           <form onSubmit={submit} className="space-y-4">
+            {edit && isUnconfiguredStock(edit) && (
+              <div className="flex items-start gap-2.5 rounded-xl border border-amber-200 bg-amber-50 p-3 text-xs text-amber-900">
+                <AlertTriangle size={16} className="mt-0.5 shrink-0 text-amber-600" />
+                <span>
+                  Stok/resep menu ini <strong>belum ditentukan</strong>, sehingga belum muncul di halaman pelanggan sampai diatur di menu <strong>Resep Menu & Stok Porsi</strong>.
+                </span>
+              </div>
+            )}
+
+            {edit && isOutOfStock(edit) && (
+              <div className="flex items-start gap-2.5 rounded-xl border border-rose-200 bg-rose-50 p-3 text-xs text-rose-800">
+                <AlertTriangle size={16} className="mt-0.5 shrink-0 text-rose-600" />
+                <span>
+                  Stok bahan baku untuk menu ini sedang <strong>0 porsi</strong>, sehingga menu otomatis nonaktif di katalog pelanggan sampai stok bahan baku ditambah.
+                </span>
+              </div>
+            )}
+
             <Field label="Nama menu">
               <input
                 required
