@@ -9,10 +9,24 @@ import {
   Calculator,
   RotateCcw,
   AlertTriangle,
+  Clock,
 } from "lucide-react";
 import Swal from "sweetalert2";
 import { supabase } from "../lib/supabase";
 import { saveMenuRecipe, clearMenuRecipe } from "../services/recipeService";
+
+const formatJamAtur = (isoString) => {
+  if (!isoString) return null;
+  const date = new Date(isoString);
+  if (Number.isNaN(date.getTime())) return null;
+  return date.toLocaleString("id-ID", {
+    day: "2-digit",
+    month: "short",
+    year: "numeric",
+    hour: "2-digit",
+    minute: "2-digit",
+  });
+};
 
 export default function RecipeModal({
   menu,
@@ -33,13 +47,13 @@ export default function RecipeModal({
     setLiveMaterials(rawMaterials);
   }, [rawMaterials]);
 
-  // Realtime sinkronisasi stok bahan baku saat modal terbuka
+  // Realtime sinkronisasi stok_bahan_baku saat modal terbuka
   useEffect(() => {
     if (!isOpen || !supabase) return;
 
     const refreshLiveMaterials = async () => {
       const { data, error } = await supabase
-        .from("bahan_baku")
+        .from("stok_bahan_baku")
         .select("*")
         .order("nama_bahan", { ascending: true });
 
@@ -54,7 +68,7 @@ export default function RecipeModal({
       .channel("recipe-modal-materials-realtime")
       .on(
         "postgres_changes",
-        { event: "*", schema: "public", table: "bahan_baku" },
+        { event: "*", schema: "public", table: "stok_bahan_baku" },
         () => refreshLiveMaterials()
       )
       .subscribe();
@@ -99,7 +113,6 @@ export default function RecipeModal({
       return;
     }
 
-    // Prioritaskan bahan baku yang stoknya > 0
     const availableInStock = unselectedMaterials.find(
       (m) => Number(m.jumlah_stok ?? 0) > 0
     );
@@ -114,9 +127,15 @@ export default function RecipeModal({
       return;
     }
 
+    const unitLower = String(availableInStock.satuan || "").toLowerCase();
+    const isWeightOrVolume = ["kg", "liter", "l"].includes(unitLower);
+    const defaultQty = isWeightOrVolume
+      ? Math.min(0.5, Number(availableInStock.jumlah_stok))
+      : 1;
+
     setRecipe([
       ...recipe,
-      { bahan_id: availableInStock.id, jumlah_dibutuhkan: 1 },
+      { bahan_id: availableInStock.id, jumlah_dibutuhkan: defaultQty },
     ]);
   };
 
@@ -126,15 +145,17 @@ export default function RecipeModal({
 
   const handleItemChange = (index, field, value) => {
     const updated = [...recipe];
-    updated[index][field] = value;
+    updated[index] = {
+      ...updated[index],
+      [field]: value,
+    };
     setRecipe(updated);
   };
 
-  // Fungsi Clear / Kosongkan Bahan Baku
   const handleClearRecipe = async () => {
     const confirm = await Swal.fire({
       title: "Kosongkan Bahan Baku?",
-      text: `Seluruh resep dan porsi untuk menu "${menu.nama_menu}" akan dihapus.`,
+      text: `Seluruh resep dan stok porsi untuk menu "${menu.nama_menu}" akan di-reset ke 0.`,
       icon: "warning",
       showCancelButton: true,
       confirmButtonColor: "#e11d48",
@@ -155,7 +176,7 @@ export default function RecipeModal({
       Swal.fire({
         icon: "success",
         title: "Resep Dikosongkan",
-        text: `Resep menu ${menu.nama_menu} telah di-reset.`,
+        text: `Resep dan stok porsi ${menu.nama_menu} telah di-reset.`,
         timer: 1500,
         showConfirmButton: false,
       });
@@ -220,29 +241,27 @@ export default function RecipeModal({
       return;
     }
 
-    // Validasi: Blokir penyimpanan jika ada bahan baku dengan stok 0
-    const zeroStockMaterials = recipe
-      .map((item) =>
-        liveMaterials.find((m) => Number(m.id) === Number(item.bahan_id))
-      )
-      .filter((m) => !m || Number(m.jumlah_stok ?? 0) <= 0);
-
-    if (zeroStockMaterials.length > 0) {
-      const materialNames = zeroStockMaterials
-        .map((m) => m?.nama_bahan || "Bahan baku")
-        .join(", ");
-
-      Swal.fire({
-        icon: "warning",
-        title: "Stok Bahan Baku Kosong (0)!",
-        text: `Bahan "${materialNames}" memiliki stok 0 sehingga resep tidak dapat disimpan. Silakan isi stok di gudang terlebih dahulu atau hapus bahan tersebut.`,
-        confirmButtonColor: "#d97706",
-      });
-      return;
-    }
-
-    // Validasi: Blokir penyimpanan jika potongStok aktif tetapi stok kurang dari takaran
     if (potongStok) {
+      const zeroStockMaterials = recipe
+        .map((item) =>
+          liveMaterials.find((m) => Number(m.id) === Number(item.bahan_id))
+        )
+        .filter((m) => !m || Number(m.jumlah_stok ?? 0) <= 0);
+
+      if (zeroStockMaterials.length > 0) {
+        const materialNames = zeroStockMaterials
+          .map((m) => m?.nama_bahan || "Bahan baku")
+          .join(", ");
+
+        Swal.fire({
+          icon: "warning",
+          title: "Stok Bahan Baku Kosong (0)!",
+          text: `Bahan "${materialNames}" memiliki stok 0 sehingga produksi batch baru tidak dapat disimpan. Isi stok gudang terlebih dahulu atau hapus centang potong stok jika hanya ingin mengubah resep.`,
+          confirmButtonColor: "#d97706",
+        });
+        return;
+      }
+
       const insufficientItem = recipe.find((item) => {
         const mat = liveMaterials.find(
           (m) => Number(m.id) === Number(item.bahan_id)
@@ -281,13 +300,17 @@ export default function RecipeModal({
         potongStok
       );
 
+      const totalPorsiBaru = Math.floor(
+        Number(pcsPerAdonan) / Number(pcsPerPorsi)
+      );
+
       Swal.fire({
         icon: "success",
-        title: "Resep Disimpan",
+        title: "Resep & Porsi Disimpan",
         text: potongStok
-          ? `Bahan baku terpotong dari stok gudang & porsi ${menu.nama_menu} diperbarui.`
-          : `Pengaturan resep ${menu.nama_menu} berhasil diperbarui.`,
-        timer: 2000,
+          ? `Bahan baku terpotong dari gudang & stok siap jual ${menu.nama_menu} dikunci menjadi ${totalPorsiBaru} porsi.`
+          : `Komposisi resep ${menu.nama_menu} diperbarui tanpa mengubah stok porsi berjalan.`,
+        timer: 2200,
         showConfirmButton: false,
       });
 
@@ -305,16 +328,18 @@ export default function RecipeModal({
     }
   };
 
-  const estimasiPorsiPerAdonan =
+  const hasilPorsiBulat =
     Number(pcsPerPorsi) > 0 && Number(pcsPerAdonan) > 0
-      ? (Number(pcsPerAdonan) / Number(pcsPerPorsi)).toFixed(1)
+      ? Math.floor(Number(pcsPerAdonan) / Number(pcsPerPorsi))
       : 0;
+
+  const waktuTerakhirDiatur = formatJamAtur(menu.stok_diatur_pada);
 
   return (
     <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/50 backdrop-blur-xs p-4">
-      <div className="w-full max-w-lg rounded-3xl bg-white p-6 shadow-2xl transition-all">
+      <div className="w-full max-w-lg rounded-3xl bg-white p-6 shadow-2xl transition-all max-h-[92vh] overflow-y-auto">
         {/* Header Modal */}
-        <div className="flex items-center justify-between border-b pb-4">
+        <div className="flex items-start justify-between border-b pb-4 gap-3">
           <div>
             <h3 className="text-lg font-black text-stone-800">
               Atur Resep & Konfigurasi Porsi
@@ -322,6 +347,16 @@ export default function RecipeModal({
             <p className="text-xs text-amber-600 font-bold mt-0.5">
               Menu: {menu.nama_menu}
             </p>
+            <div className="mt-1.5 flex flex-wrap items-center gap-2 text-[11px] text-stone-500">
+              <span className="rounded-lg bg-emerald-50 px-2 py-0.5 font-bold text-emerald-700 border border-emerald-200">
+                Stok Pelanggan Saat Ini: {Number(menu.stok_porsi ?? 0)} Porsi
+              </span>
+              {waktuTerakhirDiatur && (
+                <span className="inline-flex items-center gap-1 text-stone-400">
+                  <Clock size={11} /> Diatur: {waktuTerakhirDiatur}
+                </span>
+              )}
+            </div>
           </div>
           <button
             type="button"
@@ -386,28 +421,35 @@ export default function RecipeModal({
             </div>
 
             {pcsPerAdonan && pcsPerPorsi && (
-              <p className="text-[11px] text-amber-700 font-medium">
-                💡 1 Adonan ({pcsPerAdonan} pcs) ={" "}
-                <strong>{estimasiPorsiPerAdonan} Porsi</strong>
+              <p className="text-[11px] text-amber-800 font-medium">
+                1 Adonan ({pcsPerAdonan} pcs) ={" "}
+                <strong>{hasilPorsiBulat} Porsi siap jual</strong> (tetap
+                tersedia di pelanggan sampai terjual habis).
               </p>
             )}
           </div>
 
-          {/* CHECKBOX POTONG STOK FISIK */}
-          <div className="flex items-center gap-2 px-1">
-            <input
-              type="checkbox"
-              id="potongStok"
-              checked={potongStok}
-              onChange={(e) => setPotongStok(e.target.checked)}
-              className="h-4 w-4 rounded border-stone-300 text-amber-600 focus:ring-amber-500"
-            />
-            <label
-              htmlFor="potongStok"
-              className="text-xs font-bold text-stone-700 cursor-pointer"
-            >
-              Potong stok bahan baku di gudang otomatis saat disimpan
-            </label>
+          {/* CHECKBOX PRODUKSI BATCH & POTONG STOK */}
+          <div className="rounded-2xl border border-stone-200 bg-stone-50/70 p-3">
+            <div className="flex items-start gap-2.5">
+              <input
+                type="checkbox"
+                id="potongStok"
+                checked={potongStok}
+                onChange={(e) => setPotongStok(e.target.checked)}
+                className="mt-0.5 h-4 w-4 rounded border-stone-300 text-amber-600 focus:ring-amber-500"
+              />
+              <label
+                htmlFor="potongStok"
+                className="text-xs font-bold text-stone-700 cursor-pointer leading-relaxed"
+              >
+                Produksi batch sekarang (potong stok bahan baku di gudang & set{" "}
+                <span className="text-amber-700">
+                  {hasilPorsiBulat} porsi
+                </span>{" "}
+                ke katalog pelanggan)
+              </label>
+            </div>
           </div>
 
           <p className="text-xs font-semibold text-stone-600">
@@ -432,9 +474,11 @@ export default function RecipeModal({
                 const selectedMaterial = liveMaterials.find(
                   (m) => Number(m.id) === Number(item.bahan_id)
                 );
+                const materialUnit = selectedMaterial?.satuan || "";
                 const currentStock = Number(selectedMaterial?.jumlah_stok ?? 0);
                 const neededQty = Number(item.jumlah_dibutuhkan || 0);
-                const isZeroStock = !selectedMaterial || currentStock <= 0;
+                const isZeroStock =
+                  potongStok && (!selectedMaterial || currentStock <= 0);
                 const isInsufficient =
                   potongStok && !isZeroStock && neededQty > currentStock;
                 const hasStockWarning = isZeroStock || isInsufficient;
@@ -449,7 +493,7 @@ export default function RecipeModal({
                     }`}
                   >
                     <div className="flex items-center gap-2">
-                      <div className="flex-1">
+                      <div className="flex-1 min-w-0">
                         <select
                           required
                           value={item.bahan_id}
@@ -470,7 +514,9 @@ export default function RecipeModal({
                               <option
                                 key={m.id}
                                 value={m.id}
-                                disabled={matStock <= 0 && !isSelected}
+                                disabled={
+                                  potongStok && matStock <= 0 && !isSelected
+                                }
                               >
                                 {m.nama_bahan} (Stok: {matStock} {m.satuan}
                                 {matStock <= 0 ? " - Habis" : ""})
@@ -480,10 +526,10 @@ export default function RecipeModal({
                         </select>
                       </div>
 
-                      <div className="w-28 flex items-center gap-1">
+                      <div className="w-32 flex items-center gap-1.5 shrink-0">
                         <input
                           type="number"
-                          min="0.01"
+                          min="0.001"
                           step="any"
                           required
                           value={item.jumlah_dibutuhkan}
@@ -494,22 +540,22 @@ export default function RecipeModal({
                               e.target.value
                             )
                           }
-                          className={`w-full rounded-xl border bg-white px-3 py-2 text-xs font-bold text-center outline-none ${
+                          className={`w-full rounded-xl border bg-white px-2.5 py-2 text-xs font-bold text-center outline-none ${
                             hasStockWarning
                               ? "border-rose-300 text-rose-700 focus:border-rose-500"
                               : "border-stone-200 text-stone-800 focus:border-amber-500"
                           }`}
-                          placeholder="Butuh"
+                          placeholder="Takaran"
                         />
-                        <span className="text-[10px] font-semibold text-stone-500">
-                          {selectedMaterial?.satuan || "pcs"}
+                        <span className="min-w-[28px] text-[11px] font-extrabold text-stone-600">
+                          {materialUnit}
                         </span>
                       </div>
 
                       <button
                         type="button"
                         onClick={() => handleRemoveRow(index)}
-                        className="rounded-xl p-2 text-rose-500 hover:bg-rose-100 transition"
+                        className="rounded-xl p-2 text-rose-500 hover:bg-rose-100 transition shrink-0"
                       >
                         <Trash2 size={16} />
                       </button>
@@ -520,8 +566,8 @@ export default function RecipeModal({
                         <AlertTriangle size={13} className="shrink-0" />
                         <span>
                           Stok {selectedMaterial?.nama_bahan || "bahan"} sedang 0{" "}
-                          {selectedMaterial?.satuan || ""}. Resep tidak dapat
-                          disimpan sebelum stok diisi.
+                          {materialUnit}. Isi stok terlebih dahulu untuk
+                          produksi batch baru.
                         </span>
                       </p>
                     )}
@@ -531,8 +577,8 @@ export default function RecipeModal({
                         <AlertTriangle size={13} className="shrink-0" />
                         <span>
                           Stok {selectedMaterial?.nama_bahan} hanya{" "}
-                          {currentStock} {selectedMaterial?.satuan} (kurang dari{" "}
-                          {neededQty} {selectedMaterial?.satuan}).
+                          {currentStock} {materialUnit} (kurang dari {neededQty}{" "}
+                          {materialUnit}).
                         </span>
                       </p>
                     )}
