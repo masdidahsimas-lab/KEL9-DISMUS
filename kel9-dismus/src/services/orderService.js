@@ -24,6 +24,39 @@ export async function getOrders() {
 }
 
 export async function updateOrderStatus(orderId, newStatus) {
+  // Jika pesanan dibatalkan, kembalikan stok_porsi ke masing-masing menu
+  if (newStatus === "Dibatalkan") {
+    const { data: existingOrder } = await supabase
+      .from("pesanan")
+      .select("status, detail_pesanan(menu_id, jumlah)")
+      .eq("id", orderId)
+      .single();
+
+    if (
+      existingOrder &&
+      existingOrder.status !== "Dibatalkan" &&
+      Array.isArray(existingOrder.detail_pesanan)
+    ) {
+      for (const item of existingOrder.detail_pesanan) {
+        const { data: menuRow } = await supabase
+          .from("menus")
+          .select("stok_porsi")
+          .eq("id", item.menu_id)
+          .single();
+
+        if (menuRow) {
+          const restored =
+            Number(menuRow.stok_porsi ?? 0) + Number(item.jumlah || 0);
+
+          await supabase
+            .from("menus")
+            .update({ stok_porsi: restored })
+            .eq("id", item.menu_id);
+        }
+      }
+    }
+  }
+
   return supabase
     .from("pesanan")
     .update({ status: newStatus })
@@ -75,6 +108,32 @@ export async function createOrder(orderData) {
         subtotal: jumlah * harga_satuan,
       };
     });
+
+    // 0. Validasi ketersediaan stok_porsi pada masing-masing menu sebelum menyimpan pesanan
+    for (const item of details) {
+      const { data: menuCheck, error: menuCheckError } = await supabase
+        .from("menus")
+        .select("id, nama_menu, stok_porsi")
+        .eq("id", item.menu_id)
+        .single();
+
+      if (menuCheckError || !menuCheck) {
+        throw new Error(`Menu dengan ID ${item.menu_id} tidak ditemukan.`);
+      }
+
+      const tersedia = Number(menuCheck.stok_porsi ?? 0);
+      if (tersedia <= 0) {
+        throw new Error(
+          `Maaf, stok porsi "${menuCheck.nama_menu}" sudah habis.`
+        );
+      }
+
+      if (item.jumlah > tersedia) {
+        throw new Error(
+          `Stok porsi "${menuCheck.nama_menu}" hanya tersisa ${tersedia} porsi.`
+        );
+      }
+    }
 
     const total_harga = details.reduce(
       (total, item) => total + item.subtotal,
@@ -132,53 +191,22 @@ export async function createOrder(orderData) {
 
     if (paymentError) throw paymentError;
 
-    // 4. Otomatis memotong stok bahan baku di gudang
+    // 4. Potong stok_porsi siap jual pada tabel menus (stok_bahan_baku tidak dipotong lagi)
     for (const item of details) {
-      const { data: menuData } = await supabase
+      const { data: currentMenu } = await supabase
         .from("menus")
-        .select(`
-          pcs_per_adonan,
-          pcs_per_porsi,
-          menu_bahan_baku (
-            bahan_id,
-            jumlah_dibutuhkan
-          )
-        `)
+        .select("stok_porsi")
         .eq("id", item.menu_id)
         .single();
 
-      if (menuData && menuData.menu_bahan_baku) {
-        const pcsAdonan = Number(menuData.pcs_per_adonan || 1);
-        const pcsPorsi = Number(menuData.pcs_per_porsi || 1);
+      if (currentMenu) {
+        const porsiLama = Number(currentMenu.stok_porsi ?? 0);
+        const porsiBaru = Math.max(0, porsiLama - item.jumlah);
 
-        for (const resep of menuData.menu_bahan_baku) {
-          const bahanId = resep.bahan_id;
-          const bahanPerAdonan = Number(resep.jumlah_dibutuhkan || 0);
-
-          const butuhPerPorsi = (bahanPerAdonan * pcsPorsi) / pcsAdonan;
-          const totalPotong = butuhPerPorsi * item.jumlah;
-
-          const { data: stokCurrent } = await supabase
-            .from("stok_bahan_baku")
-            .select("jumlah_stok")
-            .eq("id", bahanId)
-            .single();
-
-          if (stokCurrent) {
-            const sisaStok = Math.max(
-              0,
-              Number(stokCurrent.jumlah_stok || 0) - totalPotong
-            );
-
-            await supabase
-              .from("stok_bahan_baku")
-              .update({
-                jumlah_stok: sisaStok,
-                updated_at: new Date().toISOString(),
-              })
-              .eq("id", bahanId);
-          }
-        }
+        await supabase
+          .from("menus")
+          .update({ stok_porsi: porsiBaru })
+          .eq("id", item.menu_id);
       }
     }
 
